@@ -20,3 +20,5 @@
 | 14 | `replay-reading-trace` | `changed`、`outcome` |
 | 15 | `resolve-repair-case` | `status`、`report` |
 | 16 | `review-reading-trace` | `review_sequence` |
+| 17 | `open-identification-sheet` | `total_tickets`、`interpretations`、`promised` |
+| 18 | `record-sample-check` | `decided`、`verdict`、`sample` |

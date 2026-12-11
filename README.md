@@ -46,6 +46,7 @@ service/             业务服务包
     locator.py         Serve contextual lookups and preserve the evidence seen by reading-room operators.
     projection.py      Fold deliveries into versioned source indexes with per-entity revision fences.
     semantics.py       Rewrite studio fault terms against phase, temperature, and atmosphere clauses.
+    identification.py  Open identification sheets for untagged samples, plan checks, and account for retained pieces.
     verify.py          Compute coverage checks from the durable read model and compare successive reports.
     workflow.py        Expose publication, integrity checking, and contextual reading-room actions.
 tests/               领域规则、持久化、HTTP 与 CLI 的回归测试

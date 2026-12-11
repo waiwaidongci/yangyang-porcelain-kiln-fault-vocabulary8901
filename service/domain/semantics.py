@@ -30,7 +30,10 @@ def phase(value):
 
 def temperature(value, unit):
     from .intake import text
-    raw = text(value, 'temperature', 10)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        raw = str(value)
+    else:
+        raw = text(value, 'temperature', 10)
     if not raw.isascii() or not raw.replace('.', '', 1).isdigit():
         raise ValueError('temperature must be a positive decimal label')
     measured = Fraction(Decimal(raw))
@@ -69,25 +72,114 @@ def query(data):
             'temp': temperature(data['temperature'], data.get('unit', 'C')) if data.get('temperature') is not None else None}
 
 
+def _hits(rows, term, phase, observed, atmosphere):
+    direct = [row for row in rows if row['term'] == term and row['phase'] == phase]
+    hits = [row for row in direct if (observed is None or Fraction(row['first_c']) <= observed < Fraction(row['last_c']))
+            and row['atmosphere'] in ('any', atmosphere)]
+    return direct, hits
+
+
+def interpret(direct, hits):
+    """Turn the clauses that survive one fully-specified firing context into a reading."""
+    meanings = sorted({(row['meaning'], row['action']) for row in hits})
+    if not hits:
+        return {'outcome': 'outside_temperature_or_atmosphere' if direct else 'kiln_term_unknown',
+                'meaning': None, 'action': None, 'alternatives': []}
+    if len(meanings) == 1:
+        meaning, action = meanings[0]
+        return {'outcome': 'fault_rewrite_confirmed', 'meaning': meaning, 'action': action,
+                'alternatives': [f'{meaning}/{action}']}
+    return {'outcome': 'conflicting_fault_rewrites', 'meaning': None, 'action': None,
+            'alternatives': [f'{meaning}/{action}' for meaning, action in meanings]}
+
+
+def reading_key(reading):
+    """Identity used to group tickets that would be read the same way.
+
+    Both 'outside the recorded range' and 'unknown term' mean no action was found, so they
+    form one reading on an identification sheet.
+    """
+    if reading['outcome'] == 'fault_rewrite_confirmed':
+        return ('action', reading['meaning'], reading['action'])
+    if reading['outcome'] == 'conflicting_fault_rewrites':
+        return ('multiple', tuple(reading.get('alternatives', ())))
+    return ('no_action',)
+
+
+def reading_kind(outcome):
+    if outcome == 'fault_rewrite_confirmed':
+        return 'action'
+    if outcome == 'conflicting_fault_rewrites':
+        return 'multiple'
+    return 'no_action'
+
+
+def ticket_reading(rows, term, ticket):
+    """Resolve one candidate kiln ticket (temperature, phase and atmosphere are all known)."""
+    observed = ticket.get('temp', ticket.get('temperature_c'))
+    if observed is None:
+        raise ValueError('ticket needs a temperature')
+    if not isinstance(observed, Fraction):
+        observed = Fraction(observed)
+    direct, hits = _hits(rows, term, ticket['phase'], observed, ticket['atmosphere'])
+    return interpret(direct, hits)
+
+
+def _contexts(q):
+    phases = (q['phase'],) if q['phase'] is not None else PHASES
+    gases = (q['atmosphere'],) if q['atmosphere'] is not None else GASES[:-1]
+    return [(state, gas) for state in phases for gas in gases]
+
+
 def search(rows, q):
-    direct = [row for row in rows if q['term'] == row['term'] and q['phase'] in (None, row['phase'])]
     observed = q['temp']
-    scope_hits = [row for row in direct if (observed is None or Fraction(row['first_c']) <= observed < Fraction(row['last_c']))
-                  and (q['atmosphere'] is None or row['atmosphere'] in ('any', q['atmosphere']))]
-    meanings = {(row['meaning'], row['action']) for row in scope_hits}
-    phases = sorted({row['phase'] for row in scope_hits})
-    if not scope_hits:
-        state = 'outside_temperature_or_atmosphere' if direct else 'kiln_term_unknown'
-    elif len(meanings) == 1:
-        state = 'fault_rewrite_confirmed'
-    elif q['phase'] is None and len(phases) > 1:
+    contexts, union, seen, any_direct, active = [], [], set(), False, set()
+    for firing_phase, atmosphere in _contexts(q):
+        direct, hits = _hits(rows, q['term'], firing_phase, observed, atmosphere)
+        any_direct = any_direct or bool(direct)
+        if hits:
+            active.add(firing_phase)
+        contexts.append({'phase': firing_phase, 'atmosphere': atmosphere, **interpret(direct, hits)})
+        for row in hits:
+            if row['id'] not in seen:
+                seen.add(row['id'])
+                union.append(row)
+    keys = [reading_key(item) for item in contexts]
+    by_phase = {}
+    for item in contexts:
+        if item['phase'] in active:
+            by_phase.setdefault(item['phase'], []).append(reading_key(item))
+    phase_differs = len({tuple(sorted(value)) for value in by_phase.values()}) > 1
+    atmosphere_differs = any(len(set(value)) > 1 for value in by_phase.values())
+
+    if not union:
+        state = 'outside_temperature_or_atmosphere' if any_direct else 'kiln_term_unknown'
+    elif len(set(keys)) == 1:
+        state = contexts[0]['outcome']
+        if state == 'conflicting_fault_rewrites' and observed is None:
+            state = 'firing_context_needed'
+    elif q['phase'] is None and phase_differs:
         state = 'phase_context_needed'
-    elif observed is None or (q['atmosphere'] is None and len({row['atmosphere'] for row in scope_hits}) > 1):
+    elif q['atmosphere'] is None and atmosphere_differs:
+        state = 'firing_context_needed'
+    elif observed is None:
         state = 'firing_context_needed'
     else:
         state = 'conflicting_fault_rewrites'
-    return {'outcome': state, 'matches': scope_hits, 'phases': phases, 'normalized_term': q['term'],
-            'temperature_c': str(observed) if observed is not None else None}
+
+    groups = {}
+    for item in contexts:
+        key = reading_key(item)
+        group = groups.setdefault(key, {'outcome': item['outcome'], 'meaning': item['meaning'],
+                                        'action': item['action'], 'alternatives': item['alternatives'],
+                                        'contexts': [], 'count': 0})
+        group['contexts'].append({'phase': item['phase'], 'atmosphere': item['atmosphere']})
+        group['count'] += 1
+    interpretations = sorted(groups.values(),
+                             key=lambda item: (-item['count'], item['outcome'], item['alternatives']))
+    return {'outcome': state, 'matches': union, 'phases': sorted({row['phase'] for row in union}),
+            'normalized_term': q['term'], 'temperature_c': str(observed) if observed is not None else None,
+            'interpretations': interpretations, 'ticket_count': len(contexts)}
 
 
 def diagnose(rows):

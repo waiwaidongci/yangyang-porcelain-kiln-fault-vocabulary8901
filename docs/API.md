@@ -7,6 +7,12 @@
 | POST | /v1/actions/{action} | 执行 JSON 对象并返回 result 及 replayed |
 | GET | /v1/audit?limit=25 | 最近已提交动作，limit 可取 1–100 |
 
+识别动作：`open-identification-sheet`、`read-identification-sheet`、`record-sample-check`、
+`issue-sample-pieces`、`stage-retained-sample`、`read-retained-sample`。`record-kiln-rewrite`
+在输入含 `tickets`（或含 `term` 与 `temperature` 而无 `query`）时开同一张调阅单。
+`record-sample-reading`、`draw-retained-pieces`、`draw-sample-pieces`、`stage-sample-lot`、
+`read-sample-lot` 是等价别名。
+
 POST 请求使用 application/json 和固定 Content-Length，最多 256 KiB。错误返回
 `{"error":{"code":"…","message":"…"}}`。400 表示请求格式错误，404 表示路由或动作
 不存在，409 表示状态冲突，422 表示业务参数非法，503 表示暂时不可用。

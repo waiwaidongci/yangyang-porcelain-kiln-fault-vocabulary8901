@@ -3,7 +3,7 @@ import json
 
 from ..codec import encode, payload_hash
 from ..errors import ServiceError
-from . import intake, projection, semantics, verify
+from . import identification, intake, projection, semantics, verify
 
 
 def setup(db):
@@ -37,6 +37,12 @@ def digest(response):
 
 
 def keep(db, data):
+    sheet = (data.get('tickets') is not None or data.get('checks') is not None
+             or data.get('candidates') is not None
+             or (data.get('term') is not None and data.get('temperature') is not None
+                 and data.get('query') is None))
+    if sheet:
+        return identification.keep_sheet(db, data)
     trace = intake.identifier(data.get('trace'), 'trace')
     query = data.get('query')
     if not isinstance(query, dict) or 'generation' in query:
@@ -70,8 +76,14 @@ def diff(old, updated):
             'revised': sorted(key for key in first.keys() & second.keys() if first[key] != second[key])}
 
 
+def has_sheet(db, trace):
+    return db.execute('SELECT 1 FROM identification_sheet WHERE trace=?', (trace,)).fetchone() is not None
+
+
 def replay(db, data):
     trace = require_trace(db, data)
+    if has_sheet(db, trace['trace']):
+        return identification.replay_sheet(db, data)
     old = json.loads(trace['result'])
     new = search(db, json.loads(trace['raw_request']))
     return {'trace': trace['trace'], 'prior_generation': old['generation'], 'generation': new['generation'],
@@ -102,8 +114,11 @@ def trace_details(db, data):
     rows = db.execute('''SELECT sequence,generation,examiner,note,details FROM trace_review
         WHERE trace=? AND sequence>? ORDER BY sequence LIMIT ?''', (trace['trace'], after, limit + 1)).fetchall()
     reviews = [dict(row, details=json.loads(row['details'])) for row in rows[:limit]]
-    return {'trace': trace['trace'], 'query': json.loads(trace['raw_request']), 'original': json.loads(trace['result']),
-            'reviews': reviews, 'next_after': reviews[-1]['sequence'] if len(rows) > limit else None}
+    result = {'trace': trace['trace'], 'query': json.loads(trace['raw_request']), 'original': json.loads(trace['result']),
+              'reviews': reviews, 'next_after': reviews[-1]['sequence'] if len(rows) > limit else None}
+    if has_sheet(db, trace['trace']):
+        result['sheet'] = identification.sheet_view(db, trace['trace'])
+    return result
 
 
 def browse(db, data):
